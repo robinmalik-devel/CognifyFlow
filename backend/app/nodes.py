@@ -2,56 +2,39 @@
 
 import re
 from datetime import date
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from pathlib import Path
 
+from app import database, llm
 from app.state import Discrepancy, InvoiceFields, InvoiceState
-
-# STAND-IN for PostgreSQL (replaced in step 3).
-FAKE_DATABASE: dict[str, InvoiceFields] = {
-    "INV-101": {
-        "invoice_number": "INV-101",
-        "vendor": "ABC Technologies",
-        "amount": Decimal("50000.00"),
-        "invoice_date": date(2026, 12, 1),
-    },
-    "INV-102": {
-        "invoice_number": "INV-102",
-        "vendor": "ABC Technologies",
-        "amount": Decimal("45000.00"),
-        "invoice_date": date(2026, 12, 5),
-    },
-}
 
 
 def classify_document(state: InvoiceState) -> dict:
-    """STAND-IN for an LLM call (replaced in step 2)."""
-    text = Path(state["document_path"]).read_text()
-    document_type = "invoice" if "invoice" in text.lower() else "unknown"
+    result = llm.classify(_read_document(state))
     return {
-        "document_type": document_type,
-        "execution_logs": [f"classify: {document_type}"],
+        "document_type": result.document_type,
+        "execution_logs": [f"classify: {result.document_type}"],
     }
 
 
 def extract_information(state: InvoiceState) -> dict:
-    """STAND-IN for an LLM call (replaced in step 2). Reads "Label: value" lines."""
-    text = Path(state["document_path"]).read_text()
-    extracted: InvoiceFields = {
-        "invoice_number": _read_label(text, "Invoice Number"),
-        "vendor": _read_label(text, "Vendor"),
-        "amount": _parse_amount(_read_label(text, "Amount")),
-        "invoice_date": _parse_date(_read_label(text, "Date")),
-    }
-    found = sum(value is not None for value in extracted.values())
+    """Ask the LLM for the fields, then check its answer in plain Python."""
+    text = _read_document(state)
+    answer = llm.extract_invoice(text, state.get("extraction_errors", []))
+    extracted, errors = _check_extraction(answer, text)
+    attempt = state.get("extraction_attempts", 0) + 1
     return {
         "extracted_data": extracted,
-        "execution_logs": [f"extract: {found} of {len(extracted)} fields"],
+        "extraction_errors": errors,
+        "extraction_attempts": attempt,
+        "execution_logs": [f"extract: attempt {attempt}, {len(errors)} problems"],
     }
 
 
 def search_database(state: InvoiceState) -> dict:
-    record = FAKE_DATABASE.get(state["extracted_data"]["invoice_number"])
+    extracted = state["extracted_data"]
+    number = extracted["invoice_number"]
+    record = database.find_invoice(number, extracted["vendor"]) if number else None
     return {
         "database_record": record,
         "execution_logs": [f"search: {'found' if record else 'no record'}"],
@@ -83,6 +66,12 @@ def validate_invoice(state: InvoiceState) -> dict:
             _discrepancy("invoice_number", "record_not_found", number, None)
         )
 
+    # Every field can match and still be wrong to pay, e.g. an invoice sent twice.
+    if record and record["status"] != "pending":
+        discrepancies.append(
+            _discrepancy("status", "not_pending", None, record["status"])
+        )
+
     return {
         "discrepancies": discrepancies,
         "execution_logs": [f"validate: {len(discrepancies)} discrepancies"],
@@ -98,16 +87,21 @@ def human_review(state: InvoiceState) -> dict:
 
 
 def generate_report(state: InvoiceState) -> dict:
-    # Approve only when validation found nothing. Otherwise use what the review
-    # decided; a missing decision raises KeyError rather than approving.
-    if state["discrepancies"]:
-        status = state["approval_status"]
-    else:
-        status = "approved"
+    # Approve only when validation RAN and found nothing (an empty list, not a
+    # missing one). Otherwise use the review's decision; if that is missing too,
+    # this raises KeyError rather than approving.
+    discrepancies = state.get("discrepancies")
+    status = "approved" if discrepancies == [] else state["approval_status"]
 
-    number = state["extracted_data"]["invoice_number"] or "(no number)"
-    lines = [f"Invoice {number}: {status}"]
-    for item in state["discrepancies"]:
+    if state["document_type"] == "invoice":
+        number = state["extracted_data"]["invoice_number"] or "(no number)"
+        lines = [f"Invoice {number}: {status}"]
+    else:
+        lines = [
+            f"Document type '{state['document_type']}': {status}",
+            "  - only invoices can be verified automatically",
+        ]
+    for item in discrepancies or []:
         lines.append(
             f"  - {item['field']}: {item['reason']} "
             f"(document={item['document_value']}, database={item['database_value']})"
@@ -119,19 +113,55 @@ def generate_report(state: InvoiceState) -> dict:
     }
 
 
-def _read_label(text: str, label: str) -> str | None:
-    match = re.search(rf"^{label}:[ \t]*(\S.*)$", text, re.MULTILINE | re.IGNORECASE)
-    return match.group(1).strip() if match else None
+def _read_document(state: InvoiceState) -> str:
+    return Path(state["document_path"]).read_text(encoding="utf-8")
+
+
+def _check_extraction(
+    answer: llm.InvoiceExtraction, text: str
+) -> tuple[InvoiceFields, list[str]]:
+    """Turn the LLM's answer into typed values. Anything doubtful becomes None,
+    which validation later sends to a person."""
+    errors: list[str] = []
+
+    def copied(field: str, value: str | None) -> str | None:
+        """Accept a value only if it really appears in the document."""
+        if not value or not value.strip():
+            errors.append(f"{field}: not found")
+            return None
+        if _normalise(value) not in _normalise(text):
+            errors.append(f"{field}: {value!r} does not appear in the document")
+            return None
+        return value.strip()
+
+    amount_text = copied("amount_text", answer.amount_text)
+    amount = _parse_amount(amount_text)
+    if amount_text and amount is None:
+        errors.append(f"amount_text: {amount_text!r} is not a single clear amount")
+
+    invoice_date = _parse_date(answer.invoice_date)
+    if invoice_date is None:
+        errors.append(f"invoice_date: {answer.invoice_date!r} is not YYYY-MM-DD")
+
+    currency = (answer.currency or "").strip().upper()
+    if not re.fullmatch(r"[A-Z]{3}", currency):
+        errors.append(f"currency: {answer.currency!r} is not a 3-letter code")
+        currency = None
+
+    extracted: InvoiceFields = {
+        "invoice_number": copied("invoice_number", answer.invoice_number),
+        "vendor": copied("vendor", answer.vendor),
+        "amount": amount,
+        "currency": currency,
+        "invoice_date": invoice_date,
+    }
+    return extracted, errors
 
 
 def _parse_amount(raw: str | None) -> Decimal | None:
-    if raw is None:
-        return None
-    try:
-        amount = Decimal(raw.replace("₹", "").replace(",", "").strip())
-    except InvalidOperation:
-        return None
-    return amount if amount.is_finite() else None
+    """Parse "Rs. 50,000.00". Unclear input such as "50.000,00" gives None."""
+    match = re.fullmatch(r"[^\d(-]*(\d[\d,]*(?:\.\d+)?)[^\d)]*", raw or "")
+    return Decimal(match.group(1).replace(",", "")) if match else None
 
 
 def _parse_date(raw: str | None) -> date | None:

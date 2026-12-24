@@ -1,0 +1,5 @@
+INVOICE
+Invoice Number: INV-103
+Vendor: ABC Technologies
+Date: 2026-12-08
+Amount: ₹30,000.00

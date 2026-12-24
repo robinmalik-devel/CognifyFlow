@@ -5,7 +5,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Annotated, Literal, Required, TypedDict
 
-DocumentType = Literal["invoice", "unknown"]
+DocumentType = Literal["invoice", "bank_statement", "contract", "other"]
 ApprovalStatus = Literal["approved", "pending_review"]
 
 
@@ -16,12 +16,21 @@ class InvoiceFields(TypedDict):
     invoice_number: str | None
     vendor: str | None
     amount: Decimal | None  # Decimal, never float: 0.1 + 0.2 != 0.3 in float
+    currency: str | None  # ISO code: 50,000 USD must not match 50,000 INR
     invoice_date: date | None
+
+
+class DatabaseRecord(InvoiceFields):
+    """The same fields plus what only our own records know."""
+
+    status: Literal["pending", "paid", "cancelled"]
 
 
 class Discrepancy(TypedDict):
     field: str
-    reason: Literal["missing_in_document", "record_not_found", "mismatch"]
+    reason: Literal[
+        "missing_in_document", "record_not_found", "mismatch", "not_pending"
+    ]
     document_value: str | None
     database_value: str | None
 
@@ -33,7 +42,9 @@ class InvoiceState(TypedDict, total=False):
 
     document_type: DocumentType
     extracted_data: InvoiceFields
-    database_record: InvoiceFields | None
+    extraction_errors: list[str]  # from the latest attempt; feeds the next one
+    extraction_attempts: int
+    database_record: DatabaseRecord | None
 
     # No reducer: a new value REPLACES the old one. If validation runs again
     # after a retry, we want the fresh findings, not old and new mixed.
