@@ -7,6 +7,8 @@ from pathlib import Path
 
 import psycopg
 import pytest
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
 
 from app import database, llm
 from app.graph import build_graph
@@ -32,8 +34,16 @@ RECORD = {
 }
 
 
+CONFIG = {"configurable": {"thread_id": "test"}}
+
+
 @pytest.fixture
-def run(monkeypatch):
+def graph():
+    return build_graph(InMemorySaver())
+
+
+@pytest.fixture
+def run(monkeypatch, graph):
     """Run the graph with scripted LLM answers, one per extraction attempt."""
 
     def _run(sample, *answers, document_type="invoice", record=RECORD):
@@ -50,13 +60,19 @@ def run(monkeypatch):
         monkeypatch.setattr(llm, "extract_invoice", fake_extract)
         find = record if callable(record) else lambda *args: record
         monkeypatch.setattr(database, "find_invoice", find)
-        result = build_graph().invoke(
-            {"document_path": str(SAMPLES / sample), "user_request": "Verify this"}
+        result = graph.invoke(
+            {"document_path": str(SAMPLES / sample), "user_request": "Verify this"},
+            CONFIG,
         )
         assert not remaining, "fewer extraction attempts than expected"
         return result, feedback
 
     return _run
+
+
+def assert_paused(result):
+    assert "__interrupt__" in result
+    assert "approval_status" not in result
 
 
 def test_matching_invoice_is_approved_without_review(run):
@@ -78,7 +94,7 @@ def test_amount_mismatch_goes_to_review(run):
             "invoice_date": date(2026, 12, 5),
         },
     )
-    assert result["approval_status"] == "pending_review"
+    assert_paused(result)
     assert result["discrepancies"] == [
         {
             "field": "amount",
@@ -92,7 +108,7 @@ def test_amount_mismatch_goes_to_review(run):
 def test_same_amount_in_another_currency_goes_to_review(run):
     result, _ = run("match.txt", MATCH | {"currency": "USD"})
     assert [d["field"] for d in result["discrepancies"]] == ["currency"]
-    assert result["approval_status"] == "pending_review"
+    assert_paused(result)
 
 
 def test_unknown_invoice_goes_to_review(run):
@@ -107,13 +123,13 @@ def test_unknown_invoice_goes_to_review(run):
         record=None,
     )
     assert result["discrepancies"][0]["reason"] == "record_not_found"
-    assert result["approval_status"] == "pending_review"
+    assert_paused(result)
 
 
 def test_paid_invoice_goes_to_review_even_when_every_field_matches(run):
     result, _ = run("match.txt", MATCH, record=RECORD | {"status": "paid"})
     assert [d["reason"] for d in result["discrepancies"]] == ["not_pending"]
-    assert result["approval_status"] == "pending_review"
+    assert_paused(result)
 
 
 def test_brief_database_failure_is_retried(run):
@@ -130,6 +146,22 @@ def test_brief_database_failure_is_retried(run):
     assert result["approval_status"] == "approved"
 
 
+def test_continuing_after_a_failure_does_not_repeat_finished_steps(run, graph):
+    working = []
+
+    def fails_until_fixed(*args):
+        if not working:
+            raise RuntimeError("bug or outage")
+        return RECORD
+
+    with pytest.raises(RuntimeError):
+        run("match.txt", MATCH, record=fails_until_fixed)
+    working.append(True)
+    # Only one LLM answer was scripted, so a second extraction would crash.
+    result = graph.invoke(None, CONFIG)
+    assert result["approval_status"] == "approved"
+
+
 def test_database_outage_raises_instead_of_looking_like_not_found(run):
     def always_fails(*args):
         raise psycopg.OperationalError("connection refused")
@@ -141,7 +173,7 @@ def test_database_outage_raises_instead_of_looking_like_not_found(run):
 def test_contract_skips_extraction_and_goes_to_review(run):
     result, feedback = run("contract.txt", document_type="contract")
     assert feedback == []
-    assert result["approval_status"] == "pending_review"
+    assert_paused(result)
 
 
 def test_invented_value_is_retried_with_feedback(run):
@@ -155,7 +187,44 @@ def test_retry_stops_at_the_limit_and_goes_to_review(run):
     bad = MATCH | {"vendor": None}
     result, _ = run("match.txt", bad, bad)
     assert result["extraction_attempts"] == 2
-    assert result["approval_status"] == "pending_review"
+    assert_paused(result)
+
+
+def test_reviewer_can_approve_with_a_reason(run, graph):
+    run("match.txt", MATCH | {"currency": "USD"})
+    answer = {"decision": "approve", "reviewer": "Asha", "reason": "Agreed by phone"}
+    result = graph.invoke(Command(resume=answer), CONFIG)
+    assert result["approval_status"] == "approved"
+    assert result["review"] == answer
+    assert "Agreed by phone" in result["final_report"]
+
+
+def test_reviewer_can_reject_without_a_reason(run, graph):
+    run("match.txt", MATCH | {"currency": "USD"})
+    answer = {"decision": "reject", "reviewer": "Asha"}
+    result = graph.invoke(Command(resume=answer), CONFIG)
+    assert result["approval_status"] == "rejected"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"decision": "approve", "reviewer": "Asha"},
+        {"decision": "approve", "reviewer": "Asha", "reason": "   "},
+        {"decision": "approve", "reviewer": "", "reason": "fine"},
+        {"decision": "maybe", "reviewer": "Asha", "reason": "fine"},
+        "approve",
+    ],
+)
+def test_invalid_answer_keeps_the_run_paused_and_can_be_corrected(run, graph, answer):
+    run("match.txt", MATCH | {"currency": "USD"})
+    result = graph.invoke(Command(resume=answer), CONFIG)
+    assert_paused(result)
+    assert result["__interrupt__"][0].value["error"]
+
+    corrected = {"decision": "approve", "reviewer": "Asha", "reason": "Checked"}
+    result = graph.invoke(Command(resume=corrected), CONFIG)
+    assert result["approval_status"] == "approved"
 
 
 @pytest.mark.parametrize(

@@ -9,7 +9,6 @@ from langgraph.types import RetryPolicy
 from app import nodes
 from app.state import InvoiceState
 
-
 MAX_EXTRACTION_ATTEMPTS = 2
 
 
@@ -36,7 +35,8 @@ def route_after_validation(
     return "human_review" if state["discrepancies"] else "generate_report"
 
 
-def build_graph():
+def build_graph(checkpointer=None):
+    """The checkpointer stores state between steps. Pausing requires one."""
     builder = StateGraph(InvoiceState)
 
     builder.add_node("classify", nodes.classify_document)
@@ -61,4 +61,4 @@ def build_graph():
     builder.add_edge("human_review", "generate_report")
     builder.add_edge("generate_report", END)
 
-    return builder.compile()
+    return builder.compile(checkpointer=checkpointer)

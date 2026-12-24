@@ -5,7 +5,11 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
+from langgraph.types import interrupt
+from pydantic import ValidationError
+
 from app import database, llm
+from app.review import ReviewDecision
 from app.state import Discrepancy, InvoiceFields, InvoiceState
 
 
@@ -79,10 +83,35 @@ def validate_invoice(state: InvoiceState) -> dict:
 
 
 def human_review(state: InvoiceState) -> dict:
-    """PLACEHOLDER: only marks the invoice. Step 4 makes it pause for a person."""
+    """Pause until a person decides.
+
+    interrupt() stops the run here. On resume this function starts again from
+    its first line, and interrupt() then returns the person's answer. So nothing
+    before it may have side effects, such as sending an email.
+    """
+    request = {
+        "document_type": state["document_type"],
+        "extracted_data": {
+            field: None if value is None else str(value)
+            for field, value in state.get("extracted_data", {}).items()
+        },
+        "discrepancies": state.get("discrepancies", []),
+        "error": None,
+    }
+    while True:
+        answer = interrupt(request)
+        try:
+            review = ReviewDecision.model_validate(answer)
+            break
+        except ValidationError as error:
+            # Ask again, saying what was wrong with the previous answer.
+            problems = [item["msg"] for item in error.errors()]
+            request = request | {"error": "; ".join(problems)}
+
     return {
-        "approval_status": "pending_review",
-        "execution_logs": ["human_review: flagged"],
+        "review": review.model_dump(),
+        "approval_status": "approved" if review.decision == "approve" else "rejected",
+        "execution_logs": [f"human_review: {review.decision} by {review.reviewer}"],
     }
 
 
@@ -106,6 +135,9 @@ def generate_report(state: InvoiceState) -> dict:
             f"  - {item['field']}: {item['reason']} "
             f"(document={item['document_value']}, database={item['database_value']})"
         )
+    if review := state.get("review"):
+        lines.append(f"  Reviewed by {review['reviewer']}: {review['decision']}")
+        lines.append(f"  Reason: {review['reason'] or 'none given'}")
     return {
         "approval_status": status,
         "final_report": "\n".join(lines),

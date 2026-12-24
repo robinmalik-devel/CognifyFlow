@@ -6,7 +6,7 @@ from decimal import Decimal
 from typing import Annotated, Literal, Required, TypedDict
 
 DocumentType = Literal["invoice", "bank_statement", "contract", "other"]
-ApprovalStatus = Literal["approved", "pending_review"]
+ApprovalStatus = Literal["approved", "rejected"]
 
 
 class InvoiceFields(TypedDict):
@@ -35,6 +35,12 @@ class Discrepancy(TypedDict):
     database_value: str | None
 
 
+class Review(TypedDict):
+    decision: Literal["approve", "reject"]
+    reviewer: str
+    reason: str | None
+
+
 class InvoiceState(TypedDict, total=False):
     # Supplied by the caller. Everything else is filled in by nodes.
     document_path: Required[str]
@@ -50,6 +56,7 @@ class InvoiceState(TypedDict, total=False):
     # after a retry, we want the fresh findings, not old and new mixed.
     discrepancies: list[Discrepancy]
 
+    review: Review  # only present when a person had to decide
     approval_status: ApprovalStatus
     final_report: str
 
