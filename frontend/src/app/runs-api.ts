@@ -35,7 +35,6 @@ export interface RunDetail extends RunSummary {
 
 export interface ReviewDecision {
   decision: 'approve' | 'reject';
-  reviewer: string;
   reason: string | null;
 }
 
@@ -74,8 +73,8 @@ export class RunsApi {
     return this.http.post<RunSummary>(`${this.url(id)}/continue`, null);
   }
 
-  documentUrl(id: string): string {
-    return `${this.url(id)}/document`;
+  document(id: string): Observable<Blob> {
+    return this.http.get(`${this.url(id)}/document`, { responseType: 'blob' });
   }
 
   private url(id: string): string {

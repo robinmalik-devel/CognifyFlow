@@ -10,14 +10,22 @@ from pypdf import PdfWriter
 
 from app import documents, llm, runs
 from app.api import app
+from app.auth import REVIEWER_ROLE, User, get_user
 
 SAMPLES = Path(__file__).parent.parent / "samples"
 MISMATCH = (SAMPLES / "mismatch.pdf").read_bytes()
-APPROVE = {"decision": "approve", "reviewer": "Asha", "reason": "Checked"}
+APPROVE = {"decision": "approve", "reason": "Checked"}
+ASHA = User(id="asha-id", name="Asha", roles=[REVIEWER_ROLE])
+
+
+def sign_in(monkeypatch, user):
+    """Skip token checking, which test_auth.py covers."""
+    monkeypatch.setitem(app.dependency_overrides, get_user, lambda: user)
 
 
 @pytest.fixture(autouse=True)
 def isolated(fresh_database, monkeypatch, tmp_path):
+    sign_in(monkeypatch, ASHA)
     monkeypatch.setattr(documents, "UPLOADS", tmp_path / "uploads")
     monkeypatch.setattr(
         llm, "classify", lambda text: llm.Classification(document_type="invoice")
@@ -69,6 +77,26 @@ def test_upload_review_and_report(client):
 
     history = client.get(f"{url}/history").json()
     assert history[-1]["node_name"] == "generate_report"
+    [review] = [
+        entry["output_data"]["review"]
+        for entry in history
+        if entry["node_name"] == "human_review" and entry["status"] == "success"
+    ]
+    assert review["reviewer_id"] == "asha-id"
+
+
+def test_only_reviewers_can_review(client, monkeypatch):
+    url = f"/runs/{upload(client).json()['id']}"
+    sign_in(monkeypatch, User(id="ravi-id", name="Ravi", roles=[]))
+    assert client.get(url).status_code == 200
+    assert client.post(f"{url}/review", json=APPROVE).status_code == 403
+    assert client.get(url).json()["status"] == "waiting_for_review"
+
+
+def test_reviewer_cannot_pretend_to_be_someone_else(client):
+    url = f"/runs/{upload(client).json()['id']}"
+    response = client.post(f"{url}/review", json=APPROVE | {"reviewer": "The CEO"})
+    assert response.status_code == 422
 
 
 def test_refused_approval_leaves_the_run_waiting(client):

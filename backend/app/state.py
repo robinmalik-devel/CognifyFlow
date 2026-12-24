@@ -39,6 +39,7 @@ class Discrepancy(TypedDict):
 class Review(TypedDict):
     decision: Literal["approve", "reject"]
     reviewer: str
+    reviewer_id: str | None
     reason: str | None
 
 

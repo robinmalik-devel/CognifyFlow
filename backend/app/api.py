@@ -29,7 +29,8 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from app import audit, documents, runs, workflow
-from app.review import ReviewDecision
+from app.auth import User, get_reviewer, get_user
+from app.review import ReviewAnswer, ReviewDecision
 from app.state import Discrepancy
 
 logger = logging.getLogger(__name__)
@@ -79,7 +80,12 @@ async def lifespan(app: FastAPI):
         yield
 
 
-app = FastAPI(title="Document Intelligence", lifespan=lifespan)
+# Sign-in is required here, for every route, so a new route cannot forget it.
+app = FastAPI(
+    title="Document Intelligence",
+    lifespan=lifespan,
+    dependencies=[Depends(get_user)],
+)
 
 
 def get_graph(request: Request):
@@ -153,8 +159,16 @@ def read_document(run: Run) -> FileResponse:
 
 
 @app.post("/runs/{run_id}/review")
-def review_run(run: Run, decision: ReviewDecision, graph: Graph) -> RunDetail:
+def review_run(
+    run: Run,
+    answer: ReviewAnswer,
+    graph: Graph,
+    reviewer: Annotated[User, Depends(get_reviewer)],
+) -> RunDetail:
     """Submit a decision. Only quick database steps remain, so we wait for them."""
+    decision = ReviewDecision(
+        **answer.model_dump(), reviewer=reviewer.name, reviewer_id=reviewer.id
+    )
     run_id = str(run["id"])
     if not runs.claim(run_id, "waiting_for_review"):
         raise HTTPException(409, "This run is not waiting for a review.")

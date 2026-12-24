@@ -93,7 +93,7 @@ def test_audit_log_tells_the_whole_story_without_free_text():
         ("generate_report", "success"),
     ]
     assert len({e["execution_id"] for e in entries}) == 2  # start, then review
-    assert entries[5]["output_data"]["review"] == APPROVE
+    assert entries[5]["output_data"]["review"] == APPROVE | {"reviewer_id": None}
     assert all("user_request" not in e["input_data"] for e in entries)
 
 

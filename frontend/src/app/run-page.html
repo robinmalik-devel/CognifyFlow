@@ -9,7 +9,11 @@
   </div>
 
   <div class="columns">
-    <iframe [src]="documentUrl()" title="Original document"></iframe>
+    @if (documentUrl(); as url) {
+      <iframe [src]="url" title="Original document"></iframe>
+    } @else {
+      <p>Loading the document…</p>
+    }
 
     <div>
       @switch (run.status) {
@@ -62,10 +66,9 @@
 
             <form class="card">
               <h2>Your decision</h2>
-              <label>
-                Your name
-                <input name="reviewer" autocomplete="name" [(ngModel)]="reviewer" />
-              </label>
+              @if (!auth.isReviewer) {
+                <p>You need the Reviewer role to approve or reject.</p>
+              }
               <label>
                 Reason {{ request.can_approve ? '(required to approve)' : '(optional)' }}
                 <textarea name="reason" rows="3" [(ngModel)]="reason"></textarea>

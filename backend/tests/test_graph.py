@@ -204,7 +204,7 @@ def test_reviewer_can_approve_with_a_reason(run, graph):
     answer = {"decision": "approve", "reviewer": "Asha", "reason": "Agreed by phone"}
     result = graph.invoke(Command(resume=answer), CONFIG)
     assert result["approval_status"] == "approved"
-    assert result["review"] == answer
+    assert result["review"] == answer | {"reviewer_id": None}
     assert "Agreed by phone" in result["final_report"]
 
 

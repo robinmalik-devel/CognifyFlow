@@ -25,12 +25,17 @@ body {
 }
 
 header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
   padding: 14px 24px;
   background: var(--surface);
   border-bottom: 1px solid var(--line);
 }
 
 header a {
+  margin-right: auto;
   color: inherit;
   font-weight: 650;
   text-decoration: none;

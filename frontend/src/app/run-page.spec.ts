@@ -2,6 +2,7 @@ import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Auth } from './auth';
 import { RunPage } from './run-page';
 import { RunDetail } from './runs-api';
 
@@ -31,16 +32,26 @@ const WAITING: RunDetail = {
 describe('RunPage', () => {
   let fixture: ComponentFixture<RunPage>;
   let http: HttpTestingController;
+  const auth = { isReviewer: true };
 
   beforeEach(() => {
     vi.useFakeTimers();
+    auth.isReviewer = true;
+    // These do not work in the simulated browser used for tests.
+    URL.createObjectURL = () => 'blob:test';
+    URL.revokeObjectURL = () => {};
     TestBed.configureTestingModule({
-      providers: [provideHttpClient(), provideHttpClientTesting()],
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: Auth, useValue: auth },
+      ],
     });
     http = TestBed.inject(HttpTestingController);
     fixture = TestBed.createComponent(RunPage);
     fixture.componentRef.setInput('id', 'run-1');
     fixture.detectChanges();
+    http.expectOne('/api/runs/run-1/document').flush(new Blob(['text']));
   });
 
   afterEach(() => {
@@ -77,11 +88,8 @@ describe('RunPage', () => {
     expect(fixture.nativeElement.textContent).toContain('45000.00');
   });
 
-  it('needs a name to reject, and also a reason to approve', async () => {
+  it('needs a reason to approve, but not to reject', async () => {
     load(WAITING);
-    expect(button('Reject').disabled).toBe(true);
-
-    await type('input', 'Asha');
     expect(button('Reject').disabled).toBe(false);
     expect(button('Approve').disabled).toBe(true);
 
@@ -89,9 +97,17 @@ describe('RunPage', () => {
     expect(button('Approve').disabled).toBe(false);
   });
 
+  it('lets people without the Reviewer role look but not decide', async () => {
+    auth.isReviewer = false;
+    load(WAITING);
+    await type('textarea', 'Checked');
+    expect(button('Approve').disabled).toBe(true);
+    expect(button('Reject').disabled).toBe(true);
+    expect(fixture.nativeElement.textContent).toContain('need the Reviewer role');
+  });
+
   it('never enables Approve when the backend says it cannot be approved', async () => {
     load({ ...WAITING, review_request: { ...WAITING.review_request!, can_approve: false } });
-    await type('input', 'Asha');
     await type('textarea', 'Please');
     expect(button('Approve').disabled).toBe(true);
     expect(button('Reject').disabled).toBe(false);
@@ -99,7 +115,6 @@ describe('RunPage', () => {
 
   it('shows the current state when someone else reviewed it first', async () => {
     load(WAITING);
-    await type('input', 'Asha');
     button('Reject').click();
     http
       .expectOne('/api/runs/run-1/review')

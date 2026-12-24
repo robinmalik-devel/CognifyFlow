@@ -3,8 +3,9 @@ import { HttpErrorResponse } from '@angular/common/http';
 import { Component, DestroyRef, OnInit, computed, inject, input, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
-import { DomSanitizer } from '@angular/platform-browser';
+import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 import { exhaustMap, takeWhile, timer } from 'rxjs';
+import { Auth } from './auth';
 import { Discrepancy, RunDetail, RunsApi, STATUS_LABELS, errorMessage } from './runs-api';
 
 const REFRESH_MS = 1500;
@@ -25,6 +26,7 @@ export class RunPage implements OnInit {
   private readonly api = inject(RunsApi);
   private readonly sanitizer = inject(DomSanitizer);
   private readonly destroyRef = inject(DestroyRef);
+  protected readonly auth = inject(Auth);
 
   readonly id = input.required<string>();
 
@@ -33,26 +35,19 @@ export class RunPage implements OnInit {
   protected readonly run = signal<RunDetail | null>(null);
   protected readonly error = signal('');
   protected readonly submitting = signal(false);
-  protected readonly reviewer = signal('');
   protected readonly reason = signal('');
 
-  // Angular blocks iframe URLs by default. This one is safe to allow: it always
-  // points at our own API, and the ID is escaped.
-  protected readonly documentUrl = computed(() =>
-    this.sanitizer.bypassSecurityTrustResourceUrl(
-      // Tells the PDF viewer to hide its thumbnails and fit the page width.
-      `${this.api.documentUrl(this.id())}#navpanes=0&view=FitH`,
-    ),
-  );
+  protected readonly documentUrl = signal<SafeResourceUrl | null>(null);
 
   // These only guide the user. The backend enforces the same rules.
-  protected readonly canReject = computed(() => !this.submitting() && !!this.reviewer().trim());
+  protected readonly canReject = computed(() => !this.submitting() && this.auth.isReviewer);
   protected readonly canApprove = computed(
     () => this.canReject() && !!this.reason().trim() && !!this.run()?.review_request?.can_approve,
   );
 
   ngOnInit(): void {
     this.watch();
+    this.loadDocument();
   }
 
   protected review(decision: 'approve' | 'reject'): void {
@@ -60,7 +55,6 @@ export class RunPage implements OnInit {
     this.error.set('');
     const answer = {
       decision,
-      reviewer: this.reviewer().trim(),
       reason: this.reason().trim() || null,
     };
     this.api.review(this.id(), answer).subscribe({
@@ -93,6 +87,29 @@ export class RunPage implements OnInit {
         this.watch();
       },
     });
+  }
+
+  /**
+   * An iframe cannot send our sign-in token, so we download the file ourselves
+   * and give the iframe a temporary address that only this page can use.
+   */
+  private loadDocument(): void {
+    this.api
+      .document(this.id())
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (file) => {
+          const url = URL.createObjectURL(file);
+          this.destroyRef.onDestroy(() => URL.revokeObjectURL(url)); // free the memory
+          // Angular blocks iframe addresses by default. This one is safe: we made
+          // it, and the backend only ever serves PDF or plain text. The part after
+          // "#" hides the PDF viewer's thumbnails and fits the page width.
+          this.documentUrl.set(
+            this.sanitizer.bypassSecurityTrustResourceUrl(`${url}#navpanes=0&view=FitH`),
+          );
+        },
+        error: () => this.error.set('The original document could not be loaded.'),
+      });
   }
 
   /** Load the run, and keep refreshing only while it is being processed. */
