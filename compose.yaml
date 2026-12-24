@@ -1,0 +1,61 @@
+# The whole system on one computer:  docker compose up --build
+# Then open http://localhost:4200  (stop "npm start" first; it uses that port).
+name: invoice-review
+
+x-backend: &backend
+  build: ./backend
+  image: invoice-review-api
+  env_file: ./backend/.env # Azure OpenAI and Entra settings
+  environment: # these replace the values in .env
+    DATABASE_URL: postgresql://postgres:local-only@db:5432/invoices
+    # The emulator's published test key, the same for everyone. Not a secret.
+    AZURE_STORAGE_CONNECTION_STRING: >-
+      DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://storage:10000/devstoreaccount1;
+
+services:
+  # Separate from the PostgreSQL installed on this computer. It and the storage
+  # emulator are not reachable from outside Docker.
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_DB: invoices
+      POSTGRES_PASSWORD: local-only
+    volumes: [db-data:/var/lib/postgresql/data]
+    healthcheck:
+      test: pg_isready -U postgres -d invoices -h 127.0.0.1
+      interval: 2s
+      retries: 30
+
+  storage: # emulates Azure Blob Storage
+    image: mcr.microsoft.com/azure-storage/azurite
+    command: azurite-blob --blobHost 0.0.0.0 --location /data --skipApiVersionCheck
+    volumes: [storage-data:/data]
+
+  setup: # runs once, then exits
+    <<: *backend
+    command: sh -c "python -m app.migrate --sample-data && python -m app.search knowledge"
+    depends_on:
+      db: { condition: service_healthy }
+      storage: { condition: service_started }
+
+  api:
+    <<: *backend
+    depends_on:
+      setup: { condition: service_completed_successfully }
+    healthcheck:
+      test: python -c "import socket; socket.create_connection(('127.0.0.1', 8000), 2)"
+      interval: 3s
+      retries: 20
+
+  web:
+    build: ./frontend
+    image: invoice-review-web
+    environment:
+      API_URL: http://api:8000
+    ports: ["127.0.0.1:${WEB_PORT:-4200}:8080"]
+    depends_on:
+      api: { condition: service_healthy }
+
+volumes:
+  db-data:
+  storage-data:

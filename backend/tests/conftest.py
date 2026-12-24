@@ -1,13 +1,11 @@
 import os
-from pathlib import Path
 
 import psycopg
 import pytest
 from psycopg.conninfo import make_conninfo
 
 from app.config import require_env
-
-DB = Path(__file__).parent.parent / "db"
+from app.migrate import migrate
 
 
 @pytest.fixture(scope="session")
@@ -34,5 +32,4 @@ def fresh_database(test_database, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", test_database)
     with psycopg.connect(test_database) as connection:
         connection.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
-        for script in [*sorted(DB.glob("0*.sql")), DB / "seed.sql"]:
-            connection.execute(script.read_text())
+    migrate(sample_data=True)

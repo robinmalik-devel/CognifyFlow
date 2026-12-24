@@ -8,10 +8,10 @@ freeze the others.
 """
 
 import logging
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import asynccontextmanager
 from datetime import datetime
-from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
@@ -23,9 +23,9 @@ from fastapi import (
     HTTPException,
     Query,
     Request,
+    Response,
     UploadFile,
 )
-from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from app import audit, documents, runs, workflow
@@ -84,13 +84,36 @@ class Answer(BaseModel):
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     with workflow.open_graph() as graph:
-        # Nothing can be processing yet, so these were cut off by a restart.
-        for run in runs.find("processing", limit=1000):
-            run_id = str(run["id"])
-            runs.set_status(run_id, workflow.get_status(graph, run_id))
         app.state.graph = graph
         app.state.assistant = build_assistant(graph.checkpointer)
-        yield
+        stopping = threading.Event()
+        watcher = threading.Thread(target=watch_for_crashes, args=(graph, stopping))
+        watcher.start()
+        try:
+            yield
+        finally:
+            stopping.set()
+            watcher.join()
+
+
+def watch_for_crashes(graph, stopping: threading.Event) -> None:
+    """Every server does this, so any of them can rescue a crashed one's runs."""
+    while True:
+        try:
+            recover_crashed_runs(graph)
+        except Exception:
+            logger.exception("Could not check for crashed runs; will try again")
+        if stopping.wait(timeout=30):
+            return
+
+
+def recover_crashed_runs(graph) -> None:
+    for run in runs.find_quiet():
+        run_id = str(run["id"])
+        with runs.lock(run_id) as locked:
+            # If the lock is free, no server is executing this run any more.
+            if locked:
+                runs.set_status(run_id, workflow.get_status(graph, run_id))
 
 
 # Sign-in is required here, for every route, so a new route cannot forget it.
@@ -156,16 +179,15 @@ def read_run(run: Run, graph: Graph) -> RunDetail:
 
 
 @app.get("/runs/{run_id}/document")
-def read_document(run: Run) -> FileResponse:
+def read_document(run: Run) -> Response:
     """The original file, for the reviewer to look at."""
-    path = Path(run["document_path"])
-    if not path.is_file():
-        raise HTTPException(404, "The document is no longer stored.")
-    return FileResponse(
-        path,
-        media_type="application/pdf" if path.suffix == ".pdf" else "text/plain",
-        filename=run["file_name"],
-        content_disposition_type="inline",  # show it instead of downloading it
+    try:
+        content = documents.read(run["document_path"])
+    except documents.DocumentError as error:
+        raise HTTPException(404, str(error)) from error
+    return Response(
+        content,
+        media_type="application/pdf" if documents.is_pdf(content) else "text/plain",
         # Uploads are untrusted: never let the browser guess that one is HTML.
         headers={"X-Content-Type-Options": "nosniff"},
     )
@@ -251,13 +273,18 @@ def ask_question(
 
 def execute(graph, run_id: str, action: Callable[..., Iterator], *args) -> None:
     """Run the graph until it pauses, finishes or fails, then save the status."""
-    try:
-        for _ in action(graph, run_id, *args):
-            pass
-    except Exception:
-        # Details go to the server log and audit log, not to API users.
-        logger.exception("Run %s failed", run_id)
-    runs.set_status(run_id, workflow.get_status(graph, run_id))
+    with runs.lock(run_id) as locked:
+        run = runs.get(run_id)
+        # Another server may have taken over if this one was slow to start.
+        if not locked or run is None or run["status"] != "processing":
+            return
+        try:
+            for _ in action(graph, run_id, *args):
+                pass
+        except Exception:
+            # Details go to the server log and audit log, not to API users.
+            logger.exception("Run %s failed", run_id)
+        runs.set_status(run_id, workflow.get_status(graph, run_id))
 
 
 def describe(graph, run: dict) -> dict:

@@ -1,5 +1,8 @@
 """The list of runs shown to users."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+
 from app.audit import write_deletion
 from app.database import connect
 
@@ -38,6 +41,34 @@ def claim(run_id: str, expected_status: str) -> bool:
             (run_id, expected_status),
         )
         return result.rowcount == 1
+
+
+@contextmanager
+def lock(run_id: str) -> Iterator[bool]:
+    """Held while a server executes a run. Gives False if another server has it.
+
+    PostgreSQL ties the lock to this connection. If the server crashes, the
+    connection closes and the lock is gone, so it can never be left behind.
+    """
+    with connect() as connection:
+        # Notice within about a minute if the server vanished from the network.
+        connection.execute("SET tcp_keepalives_idle = 30")
+        connection.execute("SET tcp_keepalives_interval = 10")
+        connection.execute("SET tcp_keepalives_count = 3")
+        row = connection.execute(
+            "SELECT pg_try_advisory_lock(hashtextextended(%s, 0)) AS locked", (run_id,)
+        ).fetchone()
+        connection.commit()  # keeps the lock, but not an open transaction
+        yield row["locked"]
+
+
+def find_quiet() -> list[dict]:
+    """Runs that say "processing" but have not changed for a minute."""
+    with connect() as connection:
+        return connection.execute(
+            "SELECT * FROM runs WHERE status = 'processing'"
+            " AND updated_at < now() - interval '1 minute'"
+        ).fetchall()
 
 
 def set_status(run_id: str, status: str) -> None:

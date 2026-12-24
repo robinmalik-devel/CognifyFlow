@@ -1,0 +1,7 @@
+# Only what the image needs. This keeps .env and uploads out of it.
+*
+!app
+!db
+!knowledge
+!requirements.lock
+**/__pycache__

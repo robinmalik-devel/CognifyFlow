@@ -11,6 +11,7 @@ from pypdf import PdfWriter
 from app import api, audit, documents, llm, runs, workflow
 from app.api import app
 from app.auth import REVIEWER_ROLE, User, get_user
+from app.database import connect
 
 SAMPLES = Path(__file__).parent.parent / "samples"
 MISMATCH = (SAMPLES / "mismatch.pdf").read_bytes()
@@ -27,6 +28,9 @@ def sign_in(monkeypatch, user):
 def isolated(fresh_database, monkeypatch, tmp_path):
     sign_in(monkeypatch, ASHA)
     monkeypatch.setattr(documents, "UPLOADS", tmp_path / "uploads")
+    monkeypatch.setattr(documents, "_container", lambda: None)
+    # Tests call recover_crashed_runs themselves, at a moment they choose.
+    monkeypatch.setattr(api, "watch_for_crashes", lambda graph, stopping: None)
     monkeypatch.setattr(
         llm, "classify", lambda text: llm.Classification(document_type="invoice")
     )
@@ -174,15 +178,39 @@ def test_failed_run_can_be_continued_without_leaking_details(client, monkeypatch
     assert client.post(f"{url}/continue").status_code == 409
 
 
-def test_run_cut_off_by_a_restart_can_be_continued(isolated):
+def unfinished_run(minutes_quiet: int) -> str:
+    """A run some server accepted, but has not started."""
     run_id = str(uuid4())
     path = documents.save(run_id, MISMATCH)
-    runs.create(run_id, "invoice.pdf", path, "Verify")  # stopped before starting
+    runs.create(run_id, "invoice.pdf", path, "Verify")
+    with connect() as connection:
+        connection.execute(
+            "UPDATE runs SET updated_at = now() - make_interval(mins => %s)"
+            " WHERE id = %s",
+            (minutes_quiet, run_id),
+        )
+    return run_id
 
+
+def test_run_from_a_crashed_server_can_be_continued(isolated):
+    run_id = unfinished_run(minutes_quiet=2)
     with TestClient(app) as client:
+        api.recover_crashed_runs(client.app.state.graph)
         assert client.get(f"/runs/{run_id}").json()["status"] == "failed"
         client.post(f"/runs/{run_id}/continue")
         assert client.get(f"/runs/{run_id}").json()["status"] == "waiting_for_review"
+
+
+def test_runs_other_servers_are_working_on_are_left_alone(client):
+    graph = client.app.state.graph
+    just_accepted, executing = unfinished_run(0), unfinished_run(minutes_quiet=2)
+    with runs.lock(executing) as locked:
+        assert locked
+        api.recover_crashed_runs(graph)
+        assert runs.get(executing)["status"] == "processing"
+        # A second server cannot execute it at the same time either.
+        api.execute(graph, executing, lambda *args: pytest.fail("executed twice"))
+    assert runs.get(just_accepted)["status"] == "processing"
 
 
 def pdf_without_text() -> bytes:

@@ -29,9 +29,7 @@ def open_graph():
     options = {"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row}
     with ConnectionPool(url, min_size=1, max_size=10, kwargs=options) as pool:
         pool.wait(timeout=5)  # fail now if PostgreSQL is unreachable
-        checkpointer = PostgresSaver(pool)
-        checkpointer.setup()  # creates its tables; does nothing if they exist
-        yield build_graph(checkpointer)
+        yield build_graph(PostgresSaver(pool))
 
 
 def new_thread_id() -> str:

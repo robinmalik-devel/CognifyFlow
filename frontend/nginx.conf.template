@@ -1,0 +1,20 @@
+# API_URL is filled in when the container starts, so one image works everywhere.
+server {
+    listen 8080;
+    root /usr/share/nginx/html;
+    server_tokens off;
+    add_header X-Content-Type-Options nosniff always;
+    add_header X-Frame-Options DENY always;  # no other site may embed this app
+
+    # Same job as proxy.conf.json in development: the browser sees one address.
+    location /api/ {
+        proxy_pass ${API_URL}/;
+        proxy_read_timeout 120s;    # questions can take a while
+        client_max_body_size 11m;   # just above the API's own 10 MB limit
+    }
+
+    # Addresses such as /runs/123 exist only inside Angular, so send its page.
+    location / {
+        try_files $uri /index.html;
+    }
+}
