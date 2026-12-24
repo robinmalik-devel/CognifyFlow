@@ -1,5 +1,6 @@
 """The list of runs shown to users."""
 
+from app.audit import write_deletion
 from app.database import connect
 
 
@@ -45,3 +46,9 @@ def set_status(run_id: str, status: str) -> None:
             "UPDATE runs SET status = %s, updated_at = now() WHERE id = %s",
             (status, run_id),
         )
+
+
+def delete(run: dict, user_id: str, user_name: str) -> None:
+    with connect() as connection:
+        connection.execute("DELETE FROM runs WHERE id = %s", (run["id"],))
+        write_deletion(connection, run, user_id, user_name)

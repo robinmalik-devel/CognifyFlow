@@ -61,6 +61,11 @@ def continue_after_failure(graph, thread_id: str) -> Iterator:
     return _stream(graph, thread_id, None)
 
 
+def delete(graph, thread_id: str) -> None:
+    """Remove a run's saved state. The audit log is separate and is kept."""
+    graph.checkpointer.delete_thread(thread_id)
+
+
 def has_started(graph, thread_id: str) -> bool:
     return graph.get_state(_config(thread_id)).created_at is not None
 

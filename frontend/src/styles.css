@@ -233,6 +233,12 @@ button.primary {
   border-color: var(--accent);
 }
 
+button.delete {
+  margin-left: auto;
+  color: var(--bad);
+  border-color: var(--bad);
+}
+
 button:disabled {
   opacity: 0.45;
   cursor: not-allowed;

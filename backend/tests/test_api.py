@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pypdf import PdfWriter
 
-from app import api, documents, llm, runs
+from app import api, audit, documents, llm, runs, workflow
 from app.api import app
 from app.auth import REVIEWER_ROLE, User, get_user
 
@@ -91,6 +91,51 @@ def test_only_reviewers_can_review(client, monkeypatch):
     assert client.get(url).status_code == 200
     assert client.post(f"{url}/review", json=APPROVE).status_code == 403
     assert client.get(url).json()["status"] == "waiting_for_review"
+
+
+def test_delete_removes_the_run_but_keeps_the_audit_log(client):
+    run_id = upload(client).json()["id"]
+    before = len(audit.history(run_id))
+    assert client.delete(f"/runs/{run_id}").status_code == 204
+
+    assert client.get("/runs").json() == []
+    assert list(documents.UPLOADS.iterdir()) == []
+    assert not workflow.has_started(client.app.state.graph, run_id)
+    history = audit.history(run_id)
+    assert len(history) == before + 1
+    assert history[-1]["node_name"] == "delete_run"
+    assert history[-1]["output_data"] == {
+        "deleted_by": "Asha",
+        "deleted_by_id": "asha-id",
+    }
+    assert client.delete(f"/runs/{run_id}").status_code == 404
+
+
+def test_only_reviewers_can_delete(client, monkeypatch):
+    run_id = upload(client).json()["id"]
+    sign_in(monkeypatch, User(id="ravi-id", name="Ravi", roles=[]))
+    assert client.delete(f"/runs/{run_id}").status_code == 403
+    assert client.get(f"/runs/{run_id}").status_code == 200
+
+
+def test_run_cannot_be_deleted_while_processing(client):
+    run_id = upload(client).json()["id"]
+    runs.set_status(run_id, "processing")
+    assert client.delete(f"/runs/{run_id}").status_code == 409
+    assert len(list(documents.UPLOADS.iterdir())) == 1
+
+
+def test_failed_delete_can_be_repeated(client, monkeypatch):
+    url = f"/runs/{upload(client).json()['id']}"
+
+    def fail(*args):
+        raise OSError("disk problem")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(runs, "delete", fail)
+        assert client.delete(url).status_code == 500
+    assert client.get(url).json()["status"] == "waiting_for_review"
+    assert client.delete(url).status_code == 204
 
 
 def test_reviewer_cannot_pretend_to_be_someone_else(client):

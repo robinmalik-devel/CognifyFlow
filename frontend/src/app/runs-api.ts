@@ -79,6 +79,10 @@ export class RunsApi {
     return this.http.post<RunSummary>(`${this.url(id)}/continue`, null);
   }
 
+  delete(id: string): Observable<void> {
+    return this.http.delete<void>(this.url(id));
+  }
+
   document(id: string): Observable<Blob> {
     return this.http.get(`${this.url(id)}/document`, { responseType: 'blob' });
   }

@@ -2,6 +2,7 @@ import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Router } from '@angular/router';
 import { Auth } from './auth';
 import { RunPage } from './run-page';
 import { RunDetail } from './runs-api';
@@ -104,6 +105,22 @@ describe('RunPage', () => {
     expect(button('Approve').disabled).toBe(true);
     expect(button('Reject').disabled).toBe(true);
     expect(fixture.nativeElement.textContent).toContain('need the Reviewer role');
+    expect(button('Delete')).toBeUndefined();
+  });
+
+  it('deletes only after confirmation, then returns to the list', () => {
+    load(WAITING);
+    const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    button('Delete').click();
+    http.expectNone('/api/runs/run-1');
+
+    confirm.mockReturnValue(true);
+    button('Delete').click();
+    const request = http.expectOne('/api/runs/run-1');
+    expect(request.request.method).toBe('DELETE');
+    request.flush(null);
+    expect(navigate).toHaveBeenCalledWith(['/']);
   });
 
   it('never enables Approve when the backend says it cannot be approved', async () => {

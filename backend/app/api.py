@@ -207,6 +207,27 @@ def continue_run(run: Run, graph: Graph, background: BackgroundTasks) -> RunSumm
     return runs.get(run_id)
 
 
+@app.delete("/runs/{run_id}", status_code=204)
+def delete_run(
+    run: Run, graph: Graph, reviewer: Annotated[User, Depends(get_reviewer)]
+) -> None:
+    """Remove a run and its document. An approval it gave is not undone."""
+    run_id = str(run["id"])
+    # Claiming it stops anyone from reviewing or continuing it meanwhile.
+    if run["status"] == "processing" or not runs.claim(run_id, run["status"]):
+        raise HTTPException(409, "This run is being processed. Try again shortly.")
+    try:
+        # The list entry goes last. If a step fails, the run is still listed and
+        # can be deleted again, instead of leaving a file nobody knows about.
+        documents.delete(run["document_path"])
+        workflow.delete(graph, run_id)
+        runs.delete(run, reviewer.id, reviewer.name)
+    except Exception as error:
+        logger.exception("Could not delete run %s", run_id)
+        runs.set_status(run_id, run["status"])
+        raise HTTPException(500, "Could not delete this. Please try again.") from error
+
+
 @app.get("/runs/{run_id}/history")
 def read_history(run: Run) -> list[AuditEntry]:
     return audit.history(str(run["id"]))

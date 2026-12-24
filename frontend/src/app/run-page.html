@@ -6,6 +6,11 @@
   <div class="title">
     <h1>{{ run.file_name }}</h1>
     <span class="status" [class]="run.status" role="status">{{ labels[run.status] }}</span>
+    @if (auth.isReviewer && run.status !== 'processing') {
+      <button type="button" class="delete" [disabled]="submitting()" (click)="delete(run)">
+        Delete
+      </button>
+    }
   </div>
 
   <div class="columns">

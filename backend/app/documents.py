@@ -35,6 +35,10 @@ def read_text(path: str) -> str:
     return _extract_text(Path(path).read_bytes())
 
 
+def delete(path: str) -> None:
+    Path(path).unlink(missing_ok=True)  # may already be gone
+
+
 def _is_pdf(content: bytes) -> bool:
     # Look at the content: a file's name and declared type can both be wrong.
     return content.startswith(b"%PDF-")

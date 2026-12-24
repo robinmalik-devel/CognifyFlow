@@ -4,6 +4,7 @@ import { Component, DestroyRef, OnInit, computed, inject, input, signal } from '
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
+import { Router } from '@angular/router';
 import { exhaustMap, takeWhile, timer } from 'rxjs';
 import { Auth } from './auth';
 import { Discrepancy, RunDetail, RunsApi, STATUS_LABELS, errorMessage } from './runs-api';
@@ -26,6 +27,7 @@ export class RunPage implements OnInit {
   private readonly api = inject(RunsApi);
   private readonly sanitizer = inject(DomSanitizer);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly router = inject(Router);
   protected readonly auth = inject(Auth);
 
   readonly id = input.required<string>();
@@ -69,6 +71,23 @@ export class RunPage implements OnInit {
         this.error.set(errorMessage(error));
         this.submitting.set(false);
         this.watch(); // someone else may have reviewed it: show the current state
+      },
+    });
+  }
+
+  protected delete(run: RunDetail): void {
+    const message =
+      `Delete "${run.file_name}"? This cannot be undone.` +
+      (run.status === 'approved' ? ' The invoice stays approved.' : '');
+    if (!window.confirm(message)) return;
+    this.submitting.set(true);
+    this.error.set('');
+    this.api.delete(run.id).subscribe({
+      next: () => this.router.navigate(['/']),
+      error: (error: HttpErrorResponse) => {
+        this.error.set(errorMessage(error));
+        this.submitting.set(false);
+        this.watch();
       },
     });
   }

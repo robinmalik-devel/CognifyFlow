@@ -5,6 +5,7 @@ import logging
 from collections.abc import Callable
 from datetime import UTC, datetime
 from functools import partial
+from uuid import uuid4
 
 from langgraph.config import get_config
 from langgraph.errors import GraphInterrupt
@@ -76,6 +77,24 @@ def audited(node_name: str, node: Callable[[InvoiceState], dict]):
 def write(entry: dict) -> None:
     with connect() as connection:
         connection.execute(INSERT, entry)
+
+
+def write_deletion(connection, run: dict, user_id: str, user_name: str) -> None:
+    """Uses the caller's connection, so that deleting and logging happen in one
+    transaction: a run can never disappear without a record of who removed it."""
+    connection.execute(
+        INSERT,
+        {
+            "thread_id": str(run["id"]),
+            "execution_id": uuid4(),
+            "node_name": "delete_run",
+            "status": "success",
+            "input_data": Jsonb({"file_name": run["file_name"], "status": run["status"]}),
+            "output_data": Jsonb({"deleted_by": user_name, "deleted_by_id": user_id}),
+            "error_message": None,
+            "started_at": datetime.now(UTC),
+        },
+    )
 
 
 def history(thread_id: str) -> list[dict]:
