@@ -6,7 +6,7 @@ which provider is behind them.
 
 from functools import lru_cache
 
-from langchain_openai import AzureChatOpenAI
+from langchain_openai import AzureChatOpenAI, AzureOpenAIEmbeddings
 from pydantic import BaseModel, Field
 
 from app.config import require_env
@@ -81,4 +81,25 @@ def get_model() -> AzureChatOpenAI:
         temperature=0,  # as repeatable as the model allows
         timeout=30,
         max_retries=2,  # network errors and rate limits, not wrong answers
+    )
+
+
+def embed(texts: list[str]) -> list[list[float]]:
+    """Turn each text into numbers that describe its meaning."""
+    return _get_embedding_model().embed_documents(texts)
+
+
+@lru_cache
+def _get_embedding_model() -> AzureOpenAIEmbeddings:
+    _, _, deployment, _ = require_env(
+        "AZURE_OPENAI_ENDPOINT",
+        "AZURE_OPENAI_API_KEY",
+        "AZURE_OPENAI_EMBEDDING_DEPLOYMENT",
+        "OPENAI_API_VERSION",
+    )
+    return AzureOpenAIEmbeddings(
+        azure_deployment=deployment,
+        timeout=30,
+        max_retries=2,
+        check_embedding_ctx_length=False,  # our passages are always short enough
     )

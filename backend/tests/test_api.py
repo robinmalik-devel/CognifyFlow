@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pypdf import PdfWriter
 
-from app import documents, llm, runs
+from app import api, documents, llm, runs
 from app.api import app
 from app.auth import REVIEWER_ROLE, User, get_user
 
@@ -183,3 +183,21 @@ def test_original_document_is_served_but_never_as_html(client):
 
 def test_unknown_run_is_404(client):
     assert client.get(f"/runs/{uuid4()}").status_code == 404
+
+
+def test_question_uses_the_signed_in_user_and_hides_failures(client, monkeypatch):
+    def fake_ask(assistant, user_id, conversation_id, question):
+        if question == "fail":
+            raise RuntimeError("secret internal detail")
+        return {"answer": f"{user_id} asked {question}", "sources": []}
+
+    monkeypatch.setattr(api, "ask", fake_ask)
+    answer = client.post("/questions", json={"question": "why"}).json()
+    assert answer["answer"] == "asha-id asked why"
+    follow_up = {"question": "and", "conversation_id": answer["conversation_id"]}
+    reply = client.post("/questions", json=follow_up).json()
+    assert reply["conversation_id"] == answer["conversation_id"]
+
+    failed = client.post("/questions", json={"question": "fail"})
+    assert failed.status_code == 502
+    assert "secret" not in failed.text

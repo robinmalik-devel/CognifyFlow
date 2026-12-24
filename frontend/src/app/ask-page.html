@@ -1,0 +1,46 @@
+<div class="title">
+  <h1>Ask about invoices and company documents</h1>
+  @if (exchanges().length) {
+    <button type="button" [disabled]="waiting()" (click)="startOver()">New conversation</button>
+  }
+</div>
+
+@if (!exchanges().length) {
+  <section class="card">
+    <h2>Try one of these</h2>
+    @for (example of examples; track example) {
+      <button type="button" class="example" (click)="ask(example)">{{ example }}</button>
+    }
+  </section>
+}
+
+<div aria-live="polite">
+  @for (exchange of exchanges(); track $index) {
+    <section class="card">
+      <h2>{{ exchange.question }}</h2>
+      @if (exchange.answer; as answer) {
+        <pre>{{ answer.answer }}</pre>
+        @if (answer.sources.length) {
+          <p class="muted">Looked at: {{ answer.sources.join(', ') }}</p>
+        }
+      } @else {
+        <p class="muted">Looking it up…</p>
+      }
+    </section>
+  }
+</div>
+
+@if (error()) {
+  <p class="error" role="alert">{{ error() }}</p>
+}
+
+<form class="card" (ngSubmit)="ask(question())">
+  <label>
+    Your question
+    <input name="question" maxlength="1000" autocomplete="off" [(ngModel)]="question" />
+  </label>
+  <div class="actions">
+    <button type="submit" class="primary" [disabled]="waiting() || !question().trim()">Ask</button>
+  </div>
+  <p class="muted">Answers are written by AI and can be wrong. Check the source before you act.</p>
+</form>

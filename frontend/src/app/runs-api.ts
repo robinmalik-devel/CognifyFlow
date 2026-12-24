@@ -38,6 +38,12 @@ export interface ReviewDecision {
   reason: string | null;
 }
 
+export interface Answer {
+  conversation_id: string;
+  answer: string;
+  sources: string[];
+}
+
 export const STATUS_LABELS: Record<RunStatus, string> = {
   processing: 'Processing',
   waiting_for_review: 'Needs review',
@@ -75,6 +81,13 @@ export class RunsApi {
 
   document(id: string): Observable<Blob> {
     return this.http.get(`${this.url(id)}/document`, { responseType: 'blob' });
+  }
+
+  ask(question: string, conversationId: string | null): Observable<Answer> {
+    return this.http.post<Answer>('/api/questions', {
+      question,
+      conversation_id: conversationId,
+    });
   }
 
   private url(id: string): string {

@@ -34,8 +34,11 @@ header {
   border-bottom: 1px solid var(--line);
 }
 
+header span {
+  margin-left: auto;
+}
+
 header a {
-  margin-right: auto;
   color: inherit;
   font-weight: 650;
   text-decoration: none;
@@ -143,6 +146,19 @@ iframe {
 .status.failed,
 .error {
   color: var(--bad);
+}
+
+.muted {
+  margin: 12px 0 0;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+button.example {
+  display: block;
+  margin-top: 8px;
+  font-weight: 400;
+  text-align: left;
 }
 
 .problem + .problem {

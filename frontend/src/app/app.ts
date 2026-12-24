@@ -8,6 +8,7 @@ import { Auth } from './auth';
   template: `
     <header>
       <a routerLink="/">Invoice review</a>
+      <a routerLink="/ask">Ask</a>
       <span>{{ auth.userName }}</span>
       <button type="button" (click)="auth.signOut()">Sign out</button>
     </header>

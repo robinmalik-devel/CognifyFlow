@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import (
     BackgroundTasks,
@@ -26,9 +26,10 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app import audit, documents, runs, workflow
+from app.assistant import ask, build_assistant
 from app.auth import User, get_reviewer, get_user
 from app.review import ReviewAnswer, ReviewDecision
 from app.state import Discrepancy
@@ -69,6 +70,17 @@ class AuditEntry(BaseModel):
     completed_at: datetime
 
 
+class Question(BaseModel):
+    question: str = Field(min_length=1, max_length=1000)
+    conversation_id: UUID | None = None  # leave out to start a new conversation
+
+
+class Answer(BaseModel):
+    conversation_id: UUID
+    answer: str
+    sources: list[str]  # what was looked at, not proof that the answer is right
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     with workflow.open_graph() as graph:
@@ -77,6 +89,7 @@ async def lifespan(app: FastAPI):
             run_id = str(run["id"])
             runs.set_status(run_id, workflow.get_status(graph, run_id))
         app.state.graph = graph
+        app.state.assistant = build_assistant(graph.checkpointer)
         yield
 
 
@@ -197,6 +210,22 @@ def continue_run(run: Run, graph: Graph, background: BackgroundTasks) -> RunSumm
 @app.get("/runs/{run_id}/history")
 def read_history(run: Run) -> list[AuditEntry]:
     return audit.history(str(run["id"]))
+
+
+@app.post("/questions")
+def ask_question(
+    question: Question, request: Request, user: Annotated[User, Depends(get_user)]
+) -> Answer:
+    conversation_id = question.conversation_id or uuid4()
+    assistant = request.app.state.assistant
+    try:
+        result = ask(assistant, user.id, str(conversation_id), question.question)
+    except Exception as error:
+        logger.exception("Question failed")
+        raise HTTPException(
+            502, "The question could not be answered. Please try again."
+        ) from error
+    return Answer(conversation_id=conversation_id, **result)
 
 
 def execute(graph, run_id: str, action: Callable[..., Iterator], *args) -> None:
