@@ -142,5 +142,16 @@ def test_uploaded_file_name_never_becomes_a_path(client):
     assert "evil" not in stored.name
 
 
+def test_original_document_is_served_but_never_as_html(client):
+    pdf = client.get(f"/runs/{upload(client).json()['id']}/document")
+    assert pdf.content == MISMATCH
+    assert pdf.headers["content-type"] == "application/pdf"
+
+    html = upload(client, b"<script>alert(1)</script>", "page.html").json()
+    response = client.get(f"/runs/{html['id']}/document")
+    assert response.headers["content-type"].startswith("text/plain")
+    assert response.headers["x-content-type-options"] == "nosniff"
+
+
 def test_unknown_run_is_404(client):
     assert client.get(f"/runs/{uuid4()}").status_code == 404

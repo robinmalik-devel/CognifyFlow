@@ -11,6 +11,7 @@ import logging
 from collections.abc import Callable, Iterator
 from contextlib import asynccontextmanager
 from datetime import datetime
+from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -24,6 +25,7 @@ from fastapi import (
     Request,
     UploadFile,
 )
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from app import audit, documents, runs, workflow
@@ -132,6 +134,22 @@ def list_runs(
 @app.get("/runs/{run_id}")
 def read_run(run: Run, graph: Graph) -> RunDetail:
     return describe(graph, run)
+
+
+@app.get("/runs/{run_id}/document")
+def read_document(run: Run) -> FileResponse:
+    """The original file, for the reviewer to look at."""
+    path = Path(run["document_path"])
+    if not path.is_file():
+        raise HTTPException(404, "The document is no longer stored.")
+    return FileResponse(
+        path,
+        media_type="application/pdf" if path.suffix == ".pdf" else "text/plain",
+        filename=run["file_name"],
+        content_disposition_type="inline",  # show it instead of downloading it
+        # Uploads are untrusted: never let the browser guess that one is HTML.
+        headers={"X-Content-Type-Options": "nosniff"},
+    )
 
 
 @app.post("/runs/{run_id}/review")

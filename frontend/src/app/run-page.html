@@ -1,0 +1,103 @@
+@if (error()) {
+  <p class="error" role="alert">{{ error() }}</p>
+}
+
+@if (run(); as run) {
+  <div class="title">
+    <h1>{{ run.file_name }}</h1>
+    <span class="status" [class]="run.status" role="status">{{ labels[run.status] }}</span>
+  </div>
+
+  <div class="columns">
+    <iframe [src]="documentUrl()" title="Original document"></iframe>
+
+    <div>
+      @switch (run.status) {
+        @case ('processing') {
+          <section class="card">
+            <p>Reading the document and checking our records. This takes a few seconds.</p>
+          </section>
+        }
+        @case ('failed') {
+          <section class="card">
+            <p>Processing stopped because of a technical problem. Finished steps are kept.</p>
+            <button type="button" [disabled]="submitting()" (click)="tryAgain()">Try again</button>
+          </section>
+        }
+        @case ('waiting_for_review') {
+          @if (run.review_request; as request) {
+            <section class="card">
+              <h2>What needs your attention</h2>
+              @if (request.document_type !== 'invoice') {
+                <p>
+                  This looks like a {{ request.document_type.replace('_', ' ') }}. Only invoices can
+                  be approved.
+                </p>
+              }
+              @for (item of request.discrepancies; track $index) {
+                <div class="problem">
+                  <strong>{{ item.field.replace('_', ' ') }}</strong>
+                  <span>{{ problems[item.reason] }}</span>
+                  <dl>
+                    <dt>Document</dt>
+                    <dd>{{ item.document_value ?? '—' }}</dd>
+                    <dt>Our records</dt>
+                    <dd>{{ item.database_value ?? '—' }}</dd>
+                  </dl>
+                </div>
+              }
+            </section>
+
+            @if (request.document_type === 'invoice') {
+              <section class="card">
+                <h2>Read from the document</h2>
+                <dl>
+                  @for (item of request.extracted_data | keyvalue: null; track item.key) {
+                    <dt>{{ item.key.replace('_', ' ') }}</dt>
+                    <dd>{{ item.value ?? '—' }}</dd>
+                  }
+                </dl>
+              </section>
+            }
+
+            <form class="card">
+              <h2>Your decision</h2>
+              <label>
+                Your name
+                <input name="reviewer" autocomplete="name" [(ngModel)]="reviewer" />
+              </label>
+              <label>
+                Reason {{ request.can_approve ? '(required to approve)' : '(optional)' }}
+                <textarea name="reason" rows="3" [(ngModel)]="reason"></textarea>
+              </label>
+              @if (!request.can_approve) {
+                <p>This can't be approved because there is no pending invoice in our records.</p>
+              }
+              <div class="actions">
+                <button
+                  type="button"
+                  class="primary"
+                  [disabled]="!canApprove()"
+                  (click)="review('approve')"
+                >
+                  Approve
+                </button>
+                <button type="button" [disabled]="!canReject()" (click)="review('reject')">
+                  Reject
+                </button>
+              </div>
+            </form>
+          }
+        }
+        @default {
+          <section class="card">
+            <h2>Report</h2>
+            <pre>{{ run.final_report }}</pre>
+          </section>
+        }
+      }
+    </div>
+  </div>
+} @else if (!error()) {
+  <p>Loading…</p>
+}
