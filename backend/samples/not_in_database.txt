@@ -1,0 +1,5 @@
+INVOICE
+Invoice Number: INV-999
+Vendor: Unknown Traders
+Date: 2026-12-10
+Amount: ₹12,000.00
