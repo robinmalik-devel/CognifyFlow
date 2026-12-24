@@ -1,5 +1,7 @@
 # Stage 1 builds the app and needs Node and hundreds of packages.
-FROM node:26-alpine AS build
+# It always runs on this computer's own processor type: its output is the same
+# for every type, and emulating another one is slow.
+FROM --platform=$BUILDPLATFORM node:26-alpine AS build
 WORKDIR /src
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
