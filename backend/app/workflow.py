@@ -71,4 +71,6 @@ def _stream(graph, thread_id: str, graph_input) -> Iterator:
 
 
 def _config(thread_id: str) -> dict:
-    return {"configurable": {"thread_id": thread_id}}
+    # execution_id is ours, for the audit log. LangGraph only needs thread_id.
+    ids = {"thread_id": thread_id, "execution_id": str(uuid4())}
+    return {"configurable": ids}

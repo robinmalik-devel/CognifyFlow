@@ -4,16 +4,20 @@
     python -m app.demo review THREAD_ID approve --reviewer Asha --reason "..."
     python -m app.demo review THREAD_ID reject --reviewer Asha
     python -m app.demo continue THREAD_ID      (after a failure)
+    python -m app.demo history THREAD_ID       (audit log)
 """
 
 import argparse
 import sys
 
-from app import workflow
+from app import audit, workflow
 
 
 def main() -> None:
     args = parse_args()
+    if args.command == "history":
+        print_history(args.thread_id)
+        return
     with workflow.open_graph() as graph:
         if args.command == "start":
             thread_id = workflow.new_thread_id()
@@ -31,6 +35,17 @@ def main() -> None:
         else:
             steps = workflow.continue_after_failure(graph, args.thread_id)
         print_steps(steps)
+
+
+def print_history(thread_id: str) -> None:
+    for entry in audit.history(thread_id):
+        started = entry["started_at"].astimezone().strftime("%Y-%m-%d %H:%M:%S")
+        duration = (entry["completed_at"] - entry["started_at"]).total_seconds()
+        execution = str(entry["execution_id"])[:8]
+        print(
+            f"{started}  {execution}  {entry['node_name']:<16} "
+            f"{entry['status']:<8} {duration:6.2f}s  {entry['error_message'] or ''}"
+        )
 
 
 def print_steps(steps) -> None:
@@ -59,6 +74,7 @@ def parse_args() -> argparse.Namespace:
     review.add_argument("--reason")
 
     commands.add_parser("continue").add_argument("thread_id")
+    commands.add_parser("history").add_argument("thread_id")
     return parser.parse_args()
 
 

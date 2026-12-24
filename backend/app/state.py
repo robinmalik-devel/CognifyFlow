@@ -23,7 +23,8 @@ class InvoiceFields(TypedDict):
 class DatabaseRecord(InvoiceFields):
     """The same fields plus what only our own records know."""
 
-    status: Literal["pending", "paid", "cancelled"]
+    id: int
+    status: Literal["pending", "approved", "paid", "cancelled"]
 
 
 class Discrepancy(TypedDict):

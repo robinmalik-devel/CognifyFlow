@@ -1,25 +1,20 @@
-"""Runs the real SQL against the seeded local database. Only reads data."""
+"""Runs the real SQL against a temporary database."""
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from decimal import Decimal
 
-import psycopg
 import pytest
 
-from app.config import require_env
-from app.database import find_invoice
+from app.database import approve_invoice, connect, find_invoice
 
-
-@pytest.fixture(autouse=True, scope="module")
-def require_database():
-    try:
-        psycopg.connect(*require_env("DATABASE_URL"), connect_timeout=2).close()
-    except (RuntimeError, psycopg.OperationalError) as error:
-        pytest.skip(f"PostgreSQL not available: {error}")
+pytestmark = pytest.mark.usefixtures("fresh_database")
 
 
 def test_returns_exact_python_types():
-    assert find_invoice("INV-102", "ABC Technologies") == {
+    record = find_invoice("INV-102", "ABC Technologies")
+    assert isinstance(record.pop("id"), int)
+    assert record == {
         "invoice_number": "INV-102",
         "vendor": "ABC Technologies",
         "amount": Decimal("45000.00"),
@@ -42,3 +37,27 @@ def test_other_vendors_record_is_returned_so_the_mismatch_is_visible():
 def test_missing_invoice_and_injection_attempt_find_nothing():
     assert find_invoice("INV-999", "ABC Technologies") is None
     assert find_invoice("' OR 1=1 --", "ABC Technologies") is None
+
+
+def test_only_one_of_many_simultaneous_runs_can_approve():
+    record = find_invoice("INV-102", "ABC Technologies")
+    with ThreadPoolExecutor(8) as pool:
+        results = list(pool.map(lambda n: approve_invoice(record, f"run-{n}"), range(8)))
+    assert results.count(True) == 1
+
+
+def test_repeating_the_same_runs_approval_succeeds():
+    record = find_invoice("INV-102", "ABC Technologies")
+    assert approve_invoice(record, "run-1")
+    assert approve_invoice(record, "run-1")
+    assert not approve_invoice(record, "run-2")
+
+
+def test_paid_or_edited_records_are_not_approved():
+    paid = find_invoice("INV-103", "ABC Technologies")
+    assert not approve_invoice(paid, "run-1")
+
+    record = find_invoice("INV-102", "ABC Technologies")
+    with connect() as connection:
+        connection.execute("UPDATE invoices SET amount = 1 WHERE id = %s", [record["id"]])
+    assert not approve_invoice(record, "run-1")

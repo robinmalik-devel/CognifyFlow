@@ -10,7 +10,7 @@ import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
-from app import database, llm
+from app import audit, database, llm
 from app.graph import build_graph
 from app.nodes import _parse_amount
 
@@ -25,6 +25,7 @@ MATCH = {
 }
 
 RECORD = {
+    "id": 1,
     "invoice_number": "INV-101",
     "vendor": "ABC Technologies",
     "amount": Decimal("50000.00"),
@@ -34,7 +35,7 @@ RECORD = {
 }
 
 
-CONFIG = {"configurable": {"thread_id": "test"}}
+CONFIG = {"configurable": {"thread_id": "test", "execution_id": "test"}}
 
 
 @pytest.fixture
@@ -46,7 +47,13 @@ def graph():
 def run(monkeypatch, graph):
     """Run the graph with scripted LLM answers, one per extraction attempt."""
 
-    def _run(sample, *answers, document_type="invoice", record=RECORD):
+    def _run(
+        sample,
+        *answers,
+        document_type="invoice",
+        record=RECORD,
+        approve=lambda record, run: True,
+    ):
         remaining = [llm.InvoiceExtraction(**answer) for answer in answers]
         feedback = []
 
@@ -60,6 +67,8 @@ def run(monkeypatch, graph):
         monkeypatch.setattr(llm, "extract_invoice", fake_extract)
         find = record if callable(record) else lambda *args: record
         monkeypatch.setattr(database, "find_invoice", find)
+        monkeypatch.setattr(database, "approve_invoice", approve)
+        monkeypatch.setattr(audit, "write", lambda entry: None)
         result = graph.invoke(
             {"document_path": str(SAMPLES / sample), "user_request": "Verify this"},
             CONFIG,
@@ -79,7 +88,7 @@ def test_matching_invoice_is_approved_without_review(run):
     result, _ = run("match.txt", MATCH)
     assert result["approval_status"] == "approved"
     assert [log.split(":")[0] for log in result["execution_logs"]] == [
-        "classify", "extract", "search", "validate", "report",
+        "classify", "extract", "search", "validate", "record_approval", "report",
     ]
 
 
@@ -197,6 +206,32 @@ def test_reviewer_can_approve_with_a_reason(run, graph):
     assert result["approval_status"] == "approved"
     assert result["review"] == answer
     assert "Agreed by phone" in result["final_report"]
+
+
+@pytest.mark.parametrize("record", [None, RECORD | {"status": "paid"}])
+def test_nothing_to_approve_can_only_be_rejected(run, graph, record):
+    result, _ = run("match.txt", MATCH, record=record)
+    assert result["__interrupt__"][0].value["can_approve"] is False
+
+    answer = {"decision": "approve", "reviewer": "Asha", "reason": "Please"}
+    result = graph.invoke(Command(resume=answer), CONFIG)
+    assert_paused(result)
+    assert "Cannot approve" in result["__interrupt__"][0].value["error"]
+
+    result = graph.invoke(Command(resume=answer | {"decision": "reject"}), CONFIG)
+    assert result["approval_status"] == "rejected"
+
+
+def test_record_changed_before_approval_is_checked_again(run):
+    versions = [RECORD, RECORD | {"status": "approved"}]
+    result, _ = run(
+        "match.txt",
+        MATCH,
+        record=lambda *args: versions.pop(0),
+        approve=lambda record, run: False,
+    )
+    assert_paused(result)
+    assert [d["reason"] for d in result["discrepancies"]] == ["not_pending"]
 
 
 def test_reviewer_can_reject_without_a_reason(run, graph):

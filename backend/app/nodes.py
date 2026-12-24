@@ -5,6 +5,7 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
+from langgraph.config import get_config
 from langgraph.types import interrupt
 from pydantic import ValidationError
 
@@ -89,6 +90,8 @@ def human_review(state: InvoiceState) -> dict:
     its first line, and interrupt() then returns the person's answer. So nothing
     before it may have side effects, such as sending an email.
     """
+    record = state.get("database_record")
+    can_approve = record is not None and record["status"] == "pending"
     request = {
         "document_type": state["document_type"],
         "extracted_data": {
@@ -96,32 +99,46 @@ def human_review(state: InvoiceState) -> dict:
             for field, value in state.get("extracted_data", {}).items()
         },
         "discrepancies": state.get("discrepancies", []),
+        "can_approve": can_approve,
         "error": None,
     }
     while True:
         answer = interrupt(request)
         try:
             review = ReviewDecision.model_validate(answer)
-            break
         except ValidationError as error:
-            # Ask again, saying what was wrong with the previous answer.
-            problems = [item["msg"] for item in error.errors()]
-            request = request | {"error": "; ".join(problems)}
+            problem = "; ".join(item["msg"] for item in error.errors())
+        else:
+            if review.decision == "reject" or can_approve:
+                break
+            problem = "Cannot approve: there is no pending database record for it."
+        # Ask again, saying what was wrong with the previous answer.
+        request = request | {"error": problem}
 
-    return {
+    update = {
         "review": review.model_dump(),
-        "approval_status": "approved" if review.decision == "approve" else "rejected",
         "execution_logs": [f"human_review: {review.decision} by {review.reviewer}"],
     }
+    # An approval only counts once record_approval has saved it.
+    if review.decision == "reject":
+        update["approval_status"] = "rejected"
+    return update
+
+
+def record_approval(state: InvoiceState) -> dict:
+    """The only place an invoice becomes approved."""
+    run = get_config()["configurable"]["thread_id"]
+    if database.approve_invoice(state["database_record"], run):
+        return {
+            "approval_status": "approved",
+            "execution_logs": ["record_approval: saved"],
+        }
+    return {"execution_logs": ["record_approval: record changed, checking again"]}
 
 
 def generate_report(state: InvoiceState) -> dict:
-    # Approve only when validation RAN and found nothing (an empty list, not a
-    # missing one). Otherwise use the review's decision; if that is missing too,
-    # this raises KeyError rather than approving.
-    discrepancies = state.get("discrepancies")
-    status = "approved" if discrepancies == [] else state["approval_status"]
-
+    # Missing status raises KeyError: a report never invents an outcome.
+    status = state["approval_status"]
     if state["document_type"] == "invoice":
         number = state["extracted_data"]["invoice_number"] or "(no number)"
         lines = [f"Invoice {number}: {status}"]
@@ -130,7 +147,7 @@ def generate_report(state: InvoiceState) -> dict:
             f"Document type '{state['document_type']}': {status}",
             "  - only invoices can be verified automatically",
         ]
-    for item in discrepancies or []:
+    for item in state.get("discrepancies", []):
         lines.append(
             f"  - {item['field']}: {item['reason']} "
             f"(document={item['document_value']}, database={item['database_value']})"
