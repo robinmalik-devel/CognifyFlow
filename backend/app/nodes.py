@@ -3,19 +3,18 @@
 import re
 from datetime import date
 from decimal import Decimal
-from pathlib import Path
 
 from langgraph.config import get_config
 from langgraph.types import interrupt
 from pydantic import ValidationError
 
-from app import database, llm
+from app import database, documents, llm
 from app.review import ReviewDecision
 from app.state import Discrepancy, InvoiceFields, InvoiceState
 
 
 def classify_document(state: InvoiceState) -> dict:
-    result = llm.classify(_read_document(state))
+    result = llm.classify(documents.read_text(state["document_path"]))
     return {
         "document_type": result.document_type,
         "execution_logs": [f"classify: {result.document_type}"],
@@ -24,7 +23,7 @@ def classify_document(state: InvoiceState) -> dict:
 
 def extract_information(state: InvoiceState) -> dict:
     """Ask the LLM for the fields, then check its answer in plain Python."""
-    text = _read_document(state)
+    text = documents.read_text(state["document_path"])
     answer = llm.extract_invoice(text, state.get("extraction_errors", []))
     extracted, errors = _check_extraction(answer, text)
     attempt = state.get("extraction_attempts", 0) + 1
@@ -160,10 +159,6 @@ def generate_report(state: InvoiceState) -> dict:
         "final_report": "\n".join(lines),
         "execution_logs": [f"report: {status}"],
     }
-
-
-def _read_document(state: InvoiceState) -> str:
-    return Path(state["document_path"]).read_text(encoding="utf-8")
 
 
 def _check_extraction(

@@ -1,6 +1,6 @@
 """Start, review and continue workflow runs.
 
-The command line uses this now; the API will use the same functions in step 6.
+The command line and the API both use these functions.
 """
 
 from collections.abc import Iterator
@@ -9,6 +9,8 @@ from uuid import uuid4
 
 from langgraph.checkpoint.postgres import PostgresSaver
 from langgraph.types import Command
+from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
 
 from app.config import require_env
 from app.graph import build_graph
@@ -22,7 +24,12 @@ class WorkflowError(Exception):
 def open_graph():
     """The graph, saving its state to PostgreSQL after every step."""
     [url] = require_env("DATABASE_URL")
-    with PostgresSaver.from_conn_string(url) as checkpointer:
+    # A pool, because the API works on several runs at the same time.
+    # These connection options are the ones PostgresSaver requires.
+    options = {"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row}
+    with ConnectionPool(url, min_size=1, max_size=10, kwargs=options) as pool:
+        pool.wait(timeout=5)  # fail now if PostgreSQL is unreachable
+        checkpointer = PostgresSaver(pool)
         checkpointer.setup()  # creates its tables; does nothing if they exist
         yield build_graph(checkpointer)
 
@@ -52,6 +59,29 @@ def continue_after_failure(graph, thread_id: str) -> Iterator:
     if not state.next:
         raise WorkflowError("This run has already finished.")
     return _stream(graph, thread_id, None)
+
+
+def has_started(graph, thread_id: str) -> bool:
+    return graph.get_state(_config(thread_id)).created_at is not None
+
+
+def get_status(graph, thread_id: str) -> str:
+    """What the checkpoints say about a run that is not executing right now."""
+    state = graph.get_state(_config(thread_id))
+    if state.interrupts:
+        return "waiting_for_review"
+    if state.created_at is None or state.next:
+        return "failed"  # steps remain, but nothing is running them
+    return state.values["approval_status"]
+
+
+def get_review_request(graph, thread_id: str) -> dict | None:
+    interrupts = graph.get_state(_config(thread_id)).interrupts
+    return interrupts[0].value if interrupts else None
+
+
+def get_report(graph, thread_id: str) -> str | None:
+    return graph.get_state(_config(thread_id)).values.get("final_report")
 
 
 def _get_state(graph, thread_id: str):
